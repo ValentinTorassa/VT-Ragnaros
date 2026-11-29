@@ -22,7 +22,9 @@ The daemon renders icons and animated GIFs onto the deck's LCD keys and touch st
 
 ## How It Works
 
-The vendor protocol was reverse-engineered from the Windows `SDLibrary1.dll` - no vendor SDK is used.
+The command set was reverse-engineered by capturing the USB traffic of the vendor's Windows software;
+the connection handshake (`HANDLER` -> `HAN`) was later verified against its `SDLibrary1.dll`.
+No vendor SDK is used.
 It turned out to be the Mirabox / Ajazz "Stream Dock" protocol (`CRT\0\0` commands, `ACK` input
 reports), the 1024-byte "v3" variant also used by the Mirabox N4 / Ajazz AKP05; see
 [mirajazz](https://github.com/4ndv/mirajazz) and [opendeck-akp05](https://github.com/ambiso/opendeck-akp05),

@@ -19,6 +19,15 @@ Notable changes to VT-Ragnaros. The format is based on
 
 - Knob 4's press in `streaming`, `work`, `ai-tools` and `system` opens the
   `agents` profile instead of play/pause, which knob 2's press already does.
+- A key or knob index can be written without quotes: `3:` is `"3":`.
+
+### Fixed
+
+- A mistake in a profile no longer stops the daemon. A file that does not load
+  leaves the current profile on the deck and says why in a notification and in
+  the journal; at start-up the bundled `streaming` stands in for it. One bad key
+  or knob is skipped and the rest of the profile works. A command with a quote
+  left open is logged when it is pressed.
 
 ## [0.1.2] - 2026-11-10
 

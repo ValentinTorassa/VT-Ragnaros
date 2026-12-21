@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 
 import yaml
 
@@ -41,11 +42,81 @@ def profile_path(name):
     return paths.profile_path(name)
 
 
-def load_profile(name):
-    path = profile_path(name)
-    with open(path) as f:
-        profile = yaml.safe_load(f)
+class ProfileError(ValueError):
+    """A profile that cannot be used. The message is for the person who wrote it."""
+
+
+def read_profile(name, path):
+    try:
+        with open(path) as f:
+            profile = yaml.safe_load(f)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise ProfileError(f"{name}.yaml: {error}") from error
+    if not isinstance(profile, dict):
+        raise ProfileError(f"{name}.yaml: not a profile, expected a mapping with keys, knobs, strip...")
     profile["_name"] = name
+    return tidy_profile(profile)
+
+
+def load_profile(name):
+    return read_profile(name, profile_path(name))
+
+
+def bundled_default():
+    """What the deck starts with when the saved profile cannot be used: the copy that ships
+    with ragnaros, even if the user has a streaming.yaml of their own."""
+    print("ragnaros: starting with the bundled streaming profile", file=sys.stderr)
+    return read_profile("streaming", os.path.join(paths.bundled("profiles"), "streaming.yaml"))
+
+
+def load_startup_profile():
+    try:
+        return load_profile(saved_profile_name())
+    except ProfileError as error:
+        print(f"ragnaros: {error}", file=sys.stderr)
+        return bundled_default()
+
+
+def tidy_profile(profile):
+    """Drop the entries nothing could use, so one typo costs one key and not the deck.
+
+    What was dropped is kept under _issues, for validate_profile to report."""
+    issues = profile["_issues"] = []
+
+    def mapping(value, where):
+        if value is None or isinstance(value, dict):
+            return value or {}
+        issues.append(f"{profile['_name']}: {where}: expected a mapping, ignored")
+        return {}
+
+    def entries(owner, section, prefix=""):
+        kept = {}
+        for index, spec in mapping(owner.get(section), prefix + section).items():
+            where = f"{profile['_name']}: {prefix}{section}.{index}"
+            if not str(index).isdecimal():
+                issues.append(f"{where}: index is not a number, ignored")
+            elif section == "keys" and int(index) > 9:
+                issues.append(f"{where}: key index outside 0-9, ignored")
+            elif not isinstance(spec, dict):
+                issues.append(f"{where}: empty or not a mapping, ignored")
+            else:
+                kept[str(index)] = spec  # 3: and "3": are the same key
+        return kept
+
+    for section in ("keys", "knobs"):
+        if section in profile:
+            profile[section] = entries(profile, section)
+    if "strip" in profile:
+        profile["strip"] = mapping(profile["strip"], "strip")
+    if "layers" in profile:
+        layers = {}
+        for name, layer in mapping(profile["layers"], "layers").items():
+            layer = dict(mapping(layer, f"layers.{name}"))
+            for section in ("keys", "knobs"):
+                if section in layer:
+                    layer[section] = entries(layer, section, f"layers.{name}.")
+            layers[name] = layer
+        profile["layers"] = layers
     return profile
 
 
@@ -83,7 +154,7 @@ def available_profiles():
 
 def validate_profile(profile):
     """Return a list of human-readable problems with a profile dict."""
-    issues = []
+    issues = list(profile.get("_issues") or [])
 
     def asset_exists(rel):
         return paths.find_asset(rel) is not None
@@ -138,13 +209,11 @@ def run_action(action):
             run_action(cmd)
         return
     try:
-        subprocess.Popen(
-            [expand_home(arg) for arg in shlex.split(action)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError as error:
+        argv = [expand_home(arg) for arg in shlex.split(str(action))]
+        if argv:
+            subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    except (OSError, ValueError) as error:  # ValueError: a quote left open
         print(f"action failed: {action!r}: {error}", file=sys.stderr)
 
 
@@ -156,7 +225,7 @@ class Deck:
         self.dev = None
         self.pids = tuple(pids)
         self._wait_for_device()
-        self.profile = load_profile(saved_profile_name())
+        self.profile = load_startup_profile()
         self.last_activity = time.monotonic()
         self.idle_playing = False
         self.gif_next = 0.0
@@ -195,6 +264,7 @@ class Deck:
         self._loop_cache = {}
         self._icon_cache = {}
         self._last_toast = ("", 0.0)
+        self._last_error = None
         # painted from outside (`ragnarosctl paint`): these win over the profile
         self.painted = {}
         self.badges = {}
@@ -385,11 +455,29 @@ class Deck:
         self.last_activity = time.monotonic() - IDLE_SECONDS
         self.strip_tick(time.monotonic())
 
+    def use_profile(self, name):
+        """Load and paint a profile. One that fails leaves the current one in place, and the
+        error comes back (None: it went fine)."""
+        previous = self.profile
+        try:
+            self.profile = load_profile(name)
+            self.apply_profile()
+            return None
+        except RuntimeError:  # the deck went away; the main loop reconnects and paints again
+            raise
+        except Exception as error:
+            print(f"ragnaros: keeping {previous.get('_name')}: {error}", file=sys.stderr)
+            self.profile = previous
+            self.apply_profile()
+            self.notify(f"Profile not loaded. {error}")
+            return str(error)
+
     def switch_profile(self, name):
-        self.profile = load_profile(name)
-        save_profile_name(name)
-        self.apply_profile()
-        self.publish("profile", name=name)
+        error = self.use_profile(name)
+        if error is None:
+            save_profile_name(name)
+            self.publish("profile", name=name)
+        return error
 
     def maybe_reload_theme(self):
         """ragnaros-fetch-gifs rewrites theme.yaml; pick it up without a restart."""
@@ -406,14 +494,10 @@ class Deck:
         m = self._mtime()
         if m is None or self._profile_mtime is None or m == self._profile_mtime:
             return
+        self._profile_mtime = m  # tried once per save, whether it loads or not
         print(f"ragnaros: {self.profile.get('_name')}.yaml changed, hot-reloading",
               file=sys.stderr)
-        try:
-            self.profile = load_profile(self.profile["_name"])
-            self.apply_profile()
-        except Exception as error:
-            print(f"ragnaros: hot-reload failed, keeping previous profile: {error}",
-                  file=sys.stderr)
+        self.use_profile(self.profile["_name"])
 
     def log_usage(self, event, action):
         try:
@@ -486,7 +570,9 @@ class Deck:
             index = names.index(self.profile.get("_name"))
         except ValueError:
             index = 0
-        self.switch_profile(names[(index + direction) % len(names)])
+        for step in range(1, len(names) + 1):  # past one that does not load
+            if self.switch_profile(names[(index + direction * step) % len(names)]) is None:
+                return
 
     def handle_event(self, event):
         self.last_activity = time.monotonic()
@@ -975,8 +1061,11 @@ class Deck:
 
     # -- pomodoro ------------------------------------------------------------
     def notify(self, text):
-        subprocess.Popen(["notify-send", "-a", "Ragnaros", text],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.Popen(["notify-send", "-a", "Ragnaros", text],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as error:  # no notify-send on this system
+            print(f"ragnaros: {text} ({error})", file=sys.stderr)
 
     def pomo_press(self):
         if self.pomo is None:
@@ -1131,7 +1220,9 @@ class Deck:
             if target in ("next", "prev"):
                 self.cycle_profile(1 if target == "next" else -1)
             elif os.path.exists(profile_path(target)):
-                self.switch_profile(target)
+                error = self.switch_profile(target)
+                if error:
+                    return {"ok": False, "error": error, "profile": self.profile.get("_name")}
             else:
                 return {"ok": False, "error": f"no such profile: {target}"}
             return {"ok": True, "profile": self.profile.get("_name")}
@@ -1195,11 +1286,12 @@ class Deck:
                 self.run_deck_action(spec.get("action"))
             return {"ok": True, "action": spec.get("action") or spec.get("profile")}
         if command == "reload":
-            self.profile = load_profile(self.profile["_name"])
             self.theme = theme.load()
             self._icon_cache.clear()
             self._loop_cache.clear()
-            self.apply_profile()
+            error = self.use_profile(self.profile["_name"])
+            if error:
+                return {"ok": False, "error": error, "profile": self.profile.get("_name")}
             return {"ok": True, "profile": self.profile.get("_name")}
         if command == "reset-display":
             self.dev.reset_display()
@@ -1275,6 +1367,12 @@ class Deck:
         self.mic_muted = None  # force state repaints after reattach
         self.obs_state = None
 
+    def log_error(self, error):
+        """The traceback of an error, once: a tick can hit the same one twenty times a second."""
+        if repr(error) != self._last_error:
+            self._last_error = repr(error)
+            traceback.print_exception(type(error), error, error.__traceback__, file=sys.stderr)
+
     def run(self):
         try:
             self.control = control.Control()
@@ -1283,7 +1381,14 @@ class Deck:
             print(f"ragnaros: control socket unavailable: {error}", file=sys.stderr)
         self.dbus = dbuswatch.DBusWatch()
         try:
-            self.apply_profile()
+            try:
+                self.apply_profile()
+            except RuntimeError:
+                raise
+            except Exception as error:  # it was read, but an icon in it does not open, say
+                self.log_error(error)
+                self.profile = bundled_default()
+                self.apply_profile()
             while True:
                 try:
                     # the device watchdog drops the strip to its default
@@ -1305,6 +1410,8 @@ class Deck:
                 except RuntimeError as error:
                     print(f"ragnaros: {error}", file=sys.stderr)
                     self.reconnect()
+                except Exception as error:  # nothing in a profile is worth a dead deck
+                    self.log_error(error)
         finally:
             if self.control:
                 self.control.close()

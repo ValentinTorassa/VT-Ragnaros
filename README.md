@@ -175,6 +175,10 @@ of an argument, or right after `--option=`, expands to your home directory.
 the same key again puts the strip back. `strip.pinned: dashboard` does it for a
 whole profile, which is what `system.yaml` uses.
 
+A profile is reloaded when you save it. If it does not load, the deck keeps the one it
+had and a notification says what is wrong; a single bad key is skipped and logged
+(`journalctl --user -u ragnarosd`).
+
 ### The strip
 
 Priority, top to bottom: a transient overlay (knob feedback, a toast), then a

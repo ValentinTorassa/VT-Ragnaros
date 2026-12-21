@@ -194,6 +194,7 @@ def bare_deck(profile=None, **state):
     deck.brightness = 100
     deck.pomo = deck.obs_state = None
     deck._last_toast = ("", 0.0)
+    deck._last_error = None
     deck.painted, deck.badges, deck.strip_held = {}, {}, False
     deck.log_usage = lambda *a, **k: None
     deck.paint_keys = lambda: None
@@ -304,7 +305,7 @@ def test_swipe_cycles_profiles(monkeypatch):
     monkeypatch.setattr(ragnarosd, "available_profiles", lambda: ["a", "b", "c"])
     switched = []
     deck = bare_deck(dict(PROFILE, _name="b"))
-    deck.switch_profile = switched.append
+    deck.switch_profile = switched.append  # append returns None, like a switch that went fine
     deck.strip_swipe(1, ("strip_swipe", 1, None))
     deck.strip_swipe(-1, ("strip_swipe", -1, None))
     assert switched == ["c", "a"]
@@ -556,3 +557,181 @@ def test_swiping_skips_a_client_screen_while_no_client_is_connected(monkeypatch)
     deck.control = Listening()
     deck.cycle_profile(1)
     assert switched[-1] == "agents"
+
+
+# -- profiles with mistakes ---------------------------------------------------
+
+GOOD = 'keys:\n  "0":\n    action: "true"\n'
+BROKEN = 'keys:\n  "0":\n   action: "true\n'
+
+
+@pytest.fixture
+def own_profiles(tmp_path, monkeypatch):
+    """A user's own profiles folder and state; write(name, text) saves a file there."""
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    monkeypatch.setattr(ragnarosd.paths, "available_profiles",
+                        lambda: sorted(p.stem for p in folder.glob("*.yaml")))
+    monkeypatch.setattr(ragnarosd.paths, "profile_path", lambda name: str(folder / f"{name}.yaml"))
+    monkeypatch.setattr(ragnarosd, "STATE_DIR", str(tmp_path / "state"))
+    clock = iter(range(1_000_000_000, 2_000_000_000, 10))
+
+    def write(name, text):
+        path = folder / f"{name}.yaml"
+        path.write_text(text)
+        ragnarosd.os.utime(path, (stamp := next(clock), stamp))
+
+    return write
+
+
+def loaded_deck(name="good"):
+    deck = bare_deck(ragnarosd.load_profile(name), notices=[], drawn=[])
+    deck.notify = deck.notices.append
+    deck.paint_keys = lambda: deck.drawn.append(deck.profile["_name"])
+    deck.strip_tick = lambda now: None
+    deck._profile_mtime = deck._mtime()
+    return deck
+
+
+@pytest.mark.parametrize("text,why", [
+    (BROKEN, "line 3"), ("", "not a profile"), ("- a\n- b\n", "not a profile"), (None, "No such file")])
+def test_a_profile_that_does_not_load_says_which_and_why(own_profiles, text, why):
+    if text is not None:
+        own_profiles("mine", text)
+    with pytest.raises(ragnarosd.ProfileError, match=why) as error:
+        ragnarosd.load_profile("mine")
+    assert str(error.value).startswith("mine.yaml: ")
+    assert ragnarosd.is_external("mine") is False
+
+
+def test_one_bad_entry_costs_that_entry(own_profiles):
+    own_profiles("mine", """
+keys:
+  3: {action: unquoted}
+  "4":
+  five: {action: nope}
+  "12": {action: nope}
+  "0": just-text
+knobs:
+  0: {press: "true"}
+  "1":
+layers:
+  media: {keys: {x: {action: nope}, "1": {action: ok}}}
+  empty:
+strip: gifs
+""")
+    profile = ragnarosd.load_profile("mine")
+    assert profile["keys"] == {"3": {"action": "unquoted"}}
+    assert profile["knobs"] == {"0": {"press": "true"}}
+    assert profile["layers"] == {"media": {"keys": {"1": {"action": "ok"}}}, "empty": {}}
+    issues = "\n".join(ragnarosd.validate_profile(profile))
+    for where in ("keys.4", "keys.five", "keys.12", "keys.0", "knobs.1", "layers.media.keys.x", "strip"):
+        assert f"mine: {where}:" in issues
+
+
+def test_switching_to_a_broken_profile_keeps_the_current_one(own_profiles):
+    own_profiles("good", GOOD)
+    own_profiles("bad", BROKEN)
+    ragnarosd.save_profile_name("good")
+    deck = loaded_deck()
+    reply = deck.handle_control(["profile", "bad"])
+    assert reply["ok"] is False and "bad.yaml" in reply["error"] and reply["profile"] == "good"
+    assert deck.profile["_name"] == "good" and deck.drawn[-1] == "good"
+    assert ragnarosd.saved_profile_name() == "good"
+    assert len(deck.notices) == 1 and "bad.yaml" in deck.notices[0]
+    assert deck.handle_control(["profile", "good"]) == {"ok": True, "profile": "good"}
+
+
+def test_a_profile_that_fails_while_it_is_painted_is_not_kept(own_profiles):
+    own_profiles("good", GOOD)
+    own_profiles("odd", GOOD)
+    deck = loaded_deck()
+
+    def paint():
+        if deck.profile["_name"] == "odd":
+            raise OSError("cannot identify image file 'x.png'")
+        deck.drawn.append(deck.profile["_name"])
+
+    deck.paint_keys = paint
+    assert "x.png" in deck.switch_profile("odd")
+    assert deck.profile["_name"] == "good" and deck.drawn[-1] == "good"
+
+    def gone():
+        raise RuntimeError("USB write failed")
+
+    deck.paint_keys = gone  # not the profile's fault: the main loop has to reconnect
+    with pytest.raises(RuntimeError):
+        deck.switch_profile("odd")
+
+
+def test_cycling_goes_past_a_broken_profile(own_profiles):
+    for name, text in (("a", GOOD), ("b", BROKEN), ("c", GOOD)):
+        own_profiles(name, text)
+    deck = loaded_deck("a")
+    deck.cycle_profile(1)
+    assert deck.profile["_name"] == "c"
+    deck.cycle_profile(-1)
+    assert deck.profile["_name"] == "a"
+
+
+def test_a_bad_save_is_tried_once_and_the_next_good_one_loads(own_profiles):
+    own_profiles("good", GOOD)
+    deck = loaded_deck()
+    own_profiles("good", BROKEN)
+    for _ in range(5):
+        deck.maybe_reload_profile()
+    assert len(deck.notices) == 1
+    assert deck.profile["keys"] == {"0": {"action": "true"}}
+    own_profiles("good", GOOD.replace("true", "false"))
+    deck.maybe_reload_profile()
+    assert deck.profile["keys"] == {"0": {"action": "false"}}
+
+
+def test_starting_with_a_broken_profile_uses_the_bundled_one(own_profiles, monkeypatch, capsys):
+    monkeypatch.setattr(ragnarosd.protocol, "Ragnaros", lambda pids: FakeDev())
+    own_profiles("streaming", BROKEN)  # the user's own copy of the default is broken too
+    own_profiles("mine", BROKEN)
+    ragnarosd.save_profile_name("mine")
+    deck = ragnarosd.Deck()
+    assert deck.profile["_name"] == "streaming" and len(deck.profile["keys"]) > 1
+    assert "mine.yaml" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("action", ["echo 'never closed", "  ", 5, {"a": 1}])
+def test_an_action_that_cannot_run_is_only_logged(monkeypatch, action):
+    def missing(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(ragnarosd.subprocess, "Popen", missing)
+    ragnarosd.run_action(action)
+
+
+def test_an_error_in_the_loop_is_logged_once_and_the_deck_goes_on(monkeypatch, capsys):
+    class Stop(BaseException):
+        pass
+
+    class BadEvents(FakeDev):
+        polls = 0
+
+        def keep_alive(self):
+            pass
+
+        def poll(self, timeout):
+            self.polls += 1
+            if self.polls == 5:
+                raise Stop
+            return ("key", 0, 1)
+
+    monkeypatch.setattr(ragnarosd.control, "Control", lambda: (_ for _ in ()).throw(OSError("no socket")))
+    monkeypatch.setattr(ragnarosd.dbuswatch, "DBusWatch", lambda: None)
+    deck = bare_deck(dev=BadEvents(), keepalive_next=0.0)
+    deck.apply_profile = lambda: None
+
+    def boom(event):
+        raise KeyError("rotate")
+
+    deck.handle_event = boom
+    with pytest.raises(Stop):
+        deck.run()
+    assert deck.dev.polls == 5
+    assert capsys.readouterr().err.count("KeyError: 'rotate'") == 1

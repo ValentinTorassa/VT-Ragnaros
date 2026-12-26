@@ -542,6 +542,18 @@ class Deck:
         self.idle_playing = False
         self.idle_face = None
 
+    def client_connected(self):
+        return bool(self.control and self.control.subscribers)
+
+    def open_profile(self, name):
+        """What a press does with a profile. A screen that only a client can paint stays closed
+        while none is connected: it would be blank, with no key or knob to come back on."""
+        if is_external(name) and not self.client_connected():
+            self.show_toast("ragnaros", f"{name}: nothing to show",
+                            "No program is connected to paint this screen")
+            return
+        self.switch_profile(name)
+
     def run_deck_action(self, action):
         """Run a key/touch/swipe action: deck verbs first, shell otherwise."""
         if action == "pomodoro":
@@ -552,7 +564,7 @@ class Deck:
         elif isinstance(action, str) and action.startswith("obs:"):
             self.obs_action(action)
         elif isinstance(action, str) and action.startswith("profile:"):
-            self.switch_profile(action.split(":", 1)[1])
+            self.open_profile(action.split(":", 1)[1])
         elif isinstance(action, str) and action.startswith("layer:"):
             target = action.split(":", 1)[1] or None
             self.set_layer(None if self.layer == target else target)
@@ -561,7 +573,7 @@ class Deck:
 
     def cycle_profile(self, direction):
         names = available_profiles()
-        if not (self.control and self.control.subscribers):
+        if not self.client_connected():
             # a screen that only a client can paint is a blank stop with nobody connected
             names = [n for n in names if n == self.profile.get("_name") or not is_external(n)]
         if not names:
@@ -602,7 +614,7 @@ class Deck:
                 return
             if "profile" in spec:
                 self.log_usage(event, f"switch:{spec['profile']}")
-                self.switch_profile(spec["profile"])
+                self.open_profile(spec["profile"])
                 return
             action = spec.get("action")
             self.log_usage(event, action)
@@ -1281,7 +1293,7 @@ class Deck:
             except (IndexError, ValueError):
                 return {"ok": False, "error": "key takes an index 0-9"}
             if "profile" in spec:
-                self.switch_profile(spec["profile"])
+                self.open_profile(spec["profile"])
             else:
                 self.run_deck_action(spec.get("action"))
             return {"ok": True, "action": spec.get("action") or spec.get("profile")}

@@ -39,8 +39,15 @@ jobs:
       # this audits the newest releases pip would pick today (pyproject.toml
       # declares the same two runtime packages). Exits non-zero on any known
       # advisory.
+      # Allowlisted, so it warns instead of failing. Dated; drop it once a fixed
+      # Pillow is out (pip-audit then reports nothing for it):
+      # - CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), pillow 13.0.0, added 2026-12-26:
+      #   ImageMath's integer divide and modulo crash on INT32_MIN / -1. No
+      #   release fixes it yet, and ragnaros never uses ImageMath.
       - name: pip-audit
-        run: pip-audit -r requirements.txt -r requirements-dev.txt
+        run: |
+          echo "::warning title=Allowlisted CVE-2026-137940::pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9), allowlisted 2026-12-26: a crash in ImageMath, which ragnaros never uses; no fixed release yet"
+          pip-audit -r requirements.txt -r requirements-dev.txt --ignore-vuln CVE-2026-137940
 
   # Public repositories only: private ones need GitHub Advanced Security.
   codeql:

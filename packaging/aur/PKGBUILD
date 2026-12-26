@@ -36,7 +36,7 @@ optdepends=('playerctl: media knobs and the now-playing strip'
             'libnotify: pomodoro and OBS notices (notify-send)')
 install=ragnaros.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')  # filled once the tag is pushed: see the top of this file
+sha256sums=('4e5b041f44af5e93a4594454870a76077c4e318152e45d4d720759b53d92d3da')
 
 build() {
   cd "VT-Ragnaros-$pkgver"

@@ -9,7 +9,7 @@
 # The checksum is the hash of GitHub's tarball of the tag, so it can only be
 # filled once the tag is pushed. Then, from the repository root:
 #
-#   v=0.1.2
+#   v=0.1.3
 #   curl -fsSL -o "/tmp/ragnaros-$v.tar.gz" \
 #       "https://github.com/ValentinTorassa/VT-Ragnaros/archive/refs/tags/v$v.tar.gz" &&
 #     sum=$(sha256sum "/tmp/ragnaros-$v.tar.gz" | cut -d' ' -f1) &&
@@ -21,7 +21,7 @@
 # into a clone of ssh://aur@aur.archlinux.org/ragnaros.git to push them there.
 # `makepkg -f` on Arch builds and tests against the real tarball first.
 pkgname=ragnaros
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc="Linux driver and daemon for the Ragnaros (Redragon SS552) USB control deck"
 arch=('any')

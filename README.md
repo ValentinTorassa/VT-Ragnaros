@@ -48,7 +48,7 @@ after the first install, so `usbhid` loads with the deck's quirk and lets libusb
 
 ### Debian / Ubuntu (.deb)
 
-Every `v*` tag builds `ragnaros_<version>-1_all.deb` (`ragnaros_0.1.2-1_all.deb` for v0.1.2)
+Every `v*` tag builds `ragnaros_<version>-1_all.deb` (`ragnaros_0.1.3-1_all.deb` for v0.1.3)
 and attaches it to the [releases](https://github.com/ValentinTorassa/VT-Ragnaros/releases) page
 (`packaging/deb/build-deb.sh` builds it locally from a wheel, with [nfpm](https://nfpm.goreleaser.com)):
 
@@ -419,10 +419,12 @@ those repaints until it is removed.
 
 Together with `watch --grab` this is enough for a program to own a whole screen.
 The bundled `agents` profile is that screen: it has no keys of its own and is
-marked `external: true`, so swiping skips it while no client is connected. Knob
-4's press opens it from the other profiles. The program waits for
-`{"type": "profile", "name": "agents"}`, opens `watch --grab`, paints the ten
-keys and the strip, and switches to another profile when it is done.
+marked `external: true`, so while no client is connected swiping skips it and a
+press does not open it. Knob 4's press opens it from the other profiles; with
+nobody connected the deck stays where it is and the strip says why. The program
+keeps a `watch` open, waits for `{"type": "profile", "name": "agents"}`, opens
+`watch --grab`, paints the ten keys and the strip, and switches to another
+profile when it is done.
 
 ## Reporting a new device
 

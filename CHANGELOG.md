@@ -4,7 +4,7 @@ Notable changes to VT-Ragnaros. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-26
 
 ### Added
 
@@ -12,13 +12,14 @@ Notable changes to VT-Ragnaros. The format is based on
   on the strip (held or for some seconds) and a count on a key's own icon. The
   profile takes the deck back on any repaint and says so on the `watch` stream.
 - An `agents` profile with no keys of its own, for a program to paint. It is
-  marked `external: true`: swiping skips such a profile while no client is
-  connected.
+  marked `external: true`: while no client is connected, swiping skips such a
+  profile and a press does not open it.
 
 ### Changed
 
 - Knob 4's press in `streaming`, `work`, `ai-tools` and `system` opens the
   `agents` profile instead of play/pause, which knob 2's press already does.
+  With no client connected the deck stays where it is and the strip says why.
 - A key or knob index can be written without quotes: `3:` is `"3":`.
 
 ### Fixed
@@ -101,6 +102,7 @@ First tagged release.
   an AUR PKGBUILD, and a release workflow that attaches the wheel, sdist and
   `.deb` to every `v*` tag.
 
+[0.1.3]: https://github.com/ValentinTorassa/VT-Ragnaros/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ValentinTorassa/VT-Ragnaros/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ValentinTorassa/VT-Ragnaros/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ValentinTorassa/VT-Ragnaros/releases/tag/v0.1.0

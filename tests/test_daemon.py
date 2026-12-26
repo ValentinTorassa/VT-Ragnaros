@@ -559,6 +559,48 @@ def test_swiping_skips_a_client_screen_while_no_client_is_connected(monkeypatch)
     assert switched[-1] == "agents"
 
 
+CLIENT_SCREEN_PRESSES = [
+    ("knob", lambda deck: deck.handle_event(("knob_press", 3, True))),
+    ("key", lambda deck: deck.handle_event(("key", 9, True))),
+    ("ragnarosctl key", lambda deck: deck.handle_control(["key", "9"])),
+]
+
+
+@pytest.mark.parametrize("press", [p for _, p in CLIENT_SCREEN_PRESSES],
+                         ids=[name for name, _ in CLIENT_SCREEN_PRESSES])
+def test_a_press_opens_a_client_screen_only_while_a_client_is_connected(monkeypatch, press):
+    switched, shown = [], []
+    monkeypatch.setattr(ragnarosd, "is_external", lambda name: name == "agents")
+    deck = bare_deck({"_name": "work", "keys": {"9": {"profile": "agents"}},
+                      "knobs": {"3": {"press": "profile:agents"}}})
+    deck.switch_profile = switched.append
+    deck.show_toast = lambda *a, **k: shown.append(a)
+    press(deck)
+    assert switched == []                         # still on "work", which has keys...
+    assert "agents" in shown[0][1]                # ...and the strip says why
+
+    class Listening:
+        subscribers = [object()]
+
+        def broadcast(self, event):
+            pass
+
+        def grabbed(self):
+            return False
+
+    deck.control = Listening()
+    press(deck)
+    assert switched == ["agents"] and len(shown) == 1
+
+
+def test_knob_4_never_leaves_a_bundled_profile_for_a_blank_screen():
+    for name in ("streaming", "work", "ai-tools", "system"):
+        deck = bare_deck(ragnarosd.load_profile(name))
+        deck.show_toast = lambda *a, **k: None
+        deck.handle_event(("knob_press", 3, True))
+        assert deck.profile["_name"] == name
+
+
 # -- profiles with mistakes ---------------------------------------------------
 
 GOOD = 'keys:\n  "0":\n    action: "true"\n'
